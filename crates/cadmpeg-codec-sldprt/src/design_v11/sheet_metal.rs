@@ -10,7 +10,7 @@ use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::ids::SheetMetalRuleId;
 use cadmpeg_ir::design::ids::{FeatureId, ParameterId};
 use cadmpeg_ir::design::ops::sheet_metal::{
-    BendAllowance, BendSpec, SheetMetal, SheetMetalKind, SheetMetalRule,
+    BendAllowance, BendSpec, RadiusSide, SheetMetal, SheetMetalKind, SheetMetalRule,
 };
 use cadmpeg_ir::design::ops::sketch::{Sketch, SpatialSketch};
 use cadmpeg_ir::design::options::{NativeOption, NativeOptions};
@@ -26,13 +26,16 @@ use super::tree::Timeline;
 use super::{base_flange, convert, edge_flange};
 use crate::history::flat_sketches::pairs;
 use crate::history::parameters::sheet_thickness_name;
-use crate::loss::SldprtLossCode;
+use crate::loss::{SldprtLossCode, NAMED_INSTANCES_PER_NOTE};
 use crate::records::FeatureHistory;
 use crate::resolved_features::base_flanges::BaseFlange;
 use crate::resolved_features::conversions::Conversion;
 use crate::resolved_features::edge_flanges::EdgeFlange;
 use crate::resolved_features::sheet_classes::{BODY_CLASS, TEMPLATE_CLASS};
 use crate::resolved_features::template_dimensions::{same_length, TemplateDimensions};
+
+/// The millimetres in a metre.
+pub(super) const MM_PER_M: f64 = 1000.0;
 
 /// What the sheet-metal features are typed from besides the timeline.
 #[derive(Default)]
@@ -120,7 +123,7 @@ fn project_templates(features: &mut [Feature], rules: &[SheetMetalRule]) -> Vec<
             source_settings,
         }));
         notes.push(SldprtLossCode::DesignSheetTemplateFieldsUnread.note(
-            "the sheet-metal template retains body selection, bend radius side, relief and remaining settings in its native record",
+            "the sheet-metal template retains body selection, relief and remaining settings in its native record",
         ));
     }
     notes
@@ -172,6 +175,82 @@ fn project_restatements(
         ));
     }
     notes
+}
+
+/// The position in `features` of the feature of the history record `record`.
+pub(super) fn position(features: &[Feature], record: &str) -> Option<usize> {
+    features.iter().position(|feature| {
+        feature
+            .native_ref
+            .as_ref()
+            .map(cadmpeg_ir::ids::Identity::as_str)
+            == Some(record)
+    })
+}
+
+/// State the native operation of `feature` as the sheet-metal operation
+/// `kind`, with its native values, and that the document does not state all
+/// its operands. An operation that is not native stays as it is.
+pub(super) fn typed(feature: &mut Feature, kind: SheetMetalKind) {
+    let FeatureOperation::Native {
+        native_options,
+        source_settings,
+        ..
+    } = &mut feature.definition.operation
+    else {
+        return;
+    };
+    let native_options = std::mem::take(native_options);
+    let source_settings = std::mem::take(source_settings);
+    feature.definition.operation = FeatureOperation::SheetMetal(Box::new(SheetMetal {
+        kind,
+        native_options,
+        source_settings,
+    }));
+    feature.unstated = Some(cadmpeg_ir::topology::Unstated::Members);
+}
+
+/// The note of `code` that names the sheet-metal features that `what`
+/// describes, each with the reason or the operands beside it.
+pub(super) fn note(
+    code: SldprtLossCode,
+    what: &str,
+    features: &[(FeatureId, &str)],
+) -> Option<LossNote> {
+    if features.is_empty() {
+        return None;
+    }
+    let shown = features
+        .iter()
+        .take(NAMED_INSTANCES_PER_NOTE)
+        .map(|(feature, why)| format!("{} ({why})", feature.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = match features.len().checked_sub(NAMED_INSTANCES_PER_NOTE) {
+        Some(rest) if rest > 0 => format!(", and {rest} more"),
+        _ => String::new(),
+    };
+    Some(code.note(format!(
+        "{} sheet-metal {what}: {shown}{more}",
+        features.len()
+    )))
+}
+
+/// The rule of the walls among `features`, where all of them name one.
+pub(super) fn one_rule(features: &[Feature]) -> Option<SheetMetalRuleId> {
+    let mut rules = features
+        .iter()
+        .filter_map(|feature| match &feature.definition.operation {
+            FeatureOperation::SheetMetal(sheet) => match &sheet.kind {
+                SheetMetalKind::Wall { rule, .. } => Some(rule.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        });
+    let first = rules.next()??;
+    rules
+        .all(|other| other == Some(first))
+        .then(|| first.clone())
 }
 
 /// The numbered dimensions that a body's sheet-metal record copies from its
@@ -359,6 +438,7 @@ pub(super) fn rules(
                     "the sheet-metal allowance form or its D2 parameter is unresolved; the native feature retains the allowance",
                 ));
             }
+            let radius_side = radius.is_some().then_some(RadiusSide::Inside);
             Some(SheetMetalRule {
                 id: SheetMetalRuleId::from(cadmpeg_ir::ids::Identity::compose(
                     &cadmpeg_ir::identity_namespace!("sldprt", "model", "sheet-metal-rule"),
@@ -369,7 +449,7 @@ pub(super) fn rules(
                 thickness: thickness.map(Dimension::Parameter),
                 bend: BendSpec {
                     radius: radius.map(Dimension::Parameter),
-                    radius_side: None,
+                    radius_side,
                     relief: None,
                 },
                 allowance,

@@ -18,9 +18,11 @@
 mod base_flange;
 mod configurations;
 mod convert;
+mod corner_relief;
 mod driven;
 mod edge_flange;
 mod equations;
+mod hem;
 mod imported;
 mod mirrored;
 mod names;
@@ -396,6 +398,8 @@ pub(crate) fn project(
         .map(|sources| states::between::joins(sources, &timeline.features));
     let base_flanges = crate::resolved_features::base_flanges::read(histories, lanes);
     let edge_flanges = crate::resolved_features::edge_flanges::read(histories, lanes);
+    let hems = crate::resolved_features::hems::read(histories, lanes);
+    let corner_reliefs = crate::resolved_features::corner_reliefs::read(histories, lanes);
     let conversions = crate::resolved_features::conversions::read(ctx, histories, lanes)?;
     if !listed
         && !global_parameters
@@ -661,7 +665,10 @@ pub(crate) fn project(
     }
     readings.bound = typed.bound;
     readings.conic_ratio = typed.conic_ratio;
-    for length in edge_flange::bend_lengths(&edge_flanges, &timeline, &entries) {
+    for length in edge_flange::bend_lengths(&edge_flanges, &timeline, &entries)
+        .into_iter()
+        .chain(hem::lengths(&hems, &timeline, &entries))
+    {
         readings
             .bound
             .entry(length)
@@ -695,17 +702,18 @@ pub(crate) fn project(
         &ir.tolerances,
     ));
     losses.extend(equations::link(&mut parameters, &linking));
+    let brep = edge_flange::Brep {
+        surfaces: &ir.geometry.surfaces,
+        faces: &ir.geometry.faces,
+        loops: &ir.geometry.loops,
+        coedges: &ir.geometry.coedges,
+        edges: &ir.geometry.edges,
+        vertices: &ir.geometry.vertices,
+        points: &ir.geometry.points,
+    };
     let flanges = edge_flange::project(
         &mut timeline.features,
-        &edge_flange::Brep {
-            surfaces: &ir.geometry.surfaces,
-            faces: &ir.geometry.faces,
-            loops: &ir.geometry.loops,
-            coedges: &ir.geometry.coedges,
-            edges: &ir.geometry.edges,
-            vertices: &ir.geometry.vertices,
-            points: &ir.geometry.points,
-        },
+        &brep,
         &edge_flange::Inputs {
             edge_flanges: &edge_flanges,
             rules: &sheet_metal_rules,
@@ -723,6 +731,21 @@ pub(crate) fn project(
         &timeline.features,
     ));
     losses.extend(flanges.notes);
+    losses.extend(hem::project(
+        &mut timeline.features,
+        &brep,
+        &hem::Inputs {
+            hems: &hems,
+            histories,
+            parameters: &parameters,
+            entries: &entries,
+            identities: persistent.faces,
+        },
+    ));
+    losses.extend(corner_relief::project(
+        &mut timeline.features,
+        &corner_reliefs,
+    ));
 
     let design_features = timeline
         .features
@@ -1010,7 +1033,7 @@ pub(crate) fn project(
     }).filter_map(|entity| entity.native_ref.as_ref().map(cadmpeg_ir::ids::Identity::as_str)).collect();
     imported::project(&mut features, histories, losses);
     mirrored::project(&mut features, histories, losses);
-    sheet_native::project(&mut features, histories, losses);
+    sheet_native::project(&mut features, histories, &hems, losses);
     native_values::project(
         &mut features,
         &parameters,
