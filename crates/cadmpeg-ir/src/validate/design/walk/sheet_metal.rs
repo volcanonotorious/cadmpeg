@@ -5,10 +5,10 @@ use cadmpeg_core::CodecError;
 
 use crate::design::ops::sheet_metal::{
     AngleRange, BendAllowance, BendEquations, BendQuantity, BendSet, BendSpec, BendTable,
-    BendTableLookup, ConnectBetween, Convert, ConvertBend, ConvertFrom, ConvertRip, CornerRelief,
-    CornerSeamForm, Flange, FlangeHeight, FlangeWidth, Hem, HemForm, KFactorRow, KFactorTable,
-    OutsideGrid, Relief, Rip, RipPath, RipWidth, SheetMetal, SheetMetalKind, SheetMetalRule,
-    StampForm, StampOutline, VertexBend,
+    BendTableLookup, ConnectBetween, Convert, ConvertBend, ConvertFrom, ConvertRip, CornerCut,
+    CornerRelief, CornerSeamForm, Flange, FlangeHeight, FlangeWidth, Hem, HemForm, KFactorRow,
+    KFactorTable, OutsideGrid, Relief, Rip, RipPath, RipWidth, SheetMetal, SheetMetalKind,
+    SheetMetalRule, StampForm, StampOutline, VertexBend,
 };
 
 use super::{Collect, Walk};
@@ -172,6 +172,16 @@ impl Walk for CornerRelief {
             }
             Self::Square { width } => into.operand(width.as_ref(), "CornerRelief::Square.width"),
             Self::Absent | Self::Tear | Self::TrimToBend | Self::Native(_) => Ok(()),
+        }
+    }
+}
+
+impl Walk for CornerCut {
+    fn walk<'a>(&'a self, into: &mut Collect<'a, '_>) -> Result<(), CodecError> {
+        match self {
+            Self::Round { radius } => into.operand(radius.as_ref(), "CornerCut::Round.radius"),
+            Self::Square { width } => into.operand(width.as_ref(), "CornerCut::Square.width"),
+            Self::Tear | Self::Native(_) => Ok(()),
         }
     }
 }
@@ -519,6 +529,11 @@ impl Walk for SheetMetalKind {
                 rule.walk(into)?;
                 seam.walk(into)?;
                 relief.walk(into)?;
+                corners.walk(into)
+            }
+            Self::CornerRelief { corners, cut, rule } => {
+                rule.walk(into)?;
+                cut.walk(into)?;
                 corners.walk(into)
             }
             Self::ExtendWall { edge, to } => {

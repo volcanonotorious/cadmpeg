@@ -1615,6 +1615,7 @@ fn an_index_has_the_followed_and_composite_coordinates() {
 mod assembly_rules;
 mod bounds;
 mod chain_links;
+mod corner_relief;
 mod corner_seam;
 mod drivers;
 mod forms;
